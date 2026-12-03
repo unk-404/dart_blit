@@ -1,4 +1,4 @@
-﻿import 'dart:async';
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -15,25 +15,41 @@ final class NativeBytesFile implements SyncBytesFile {
   final String path;
   final bool readOnly;
   bool _closed = false;
+  Future<void> _tail = Future.value();
+
+  Future<T> _ordered<T>(Future<T> Function() operation) {
+    final result = _tail.then((_) => operation());
+    _tail = result.then<void>((_) {}, onError: (Object _, StackTrace _) {});
+    return result;
+  }
 
   NativeBytesFile._(this._raf, this.path, this.readOnly);
 
-  static Future<NativeBytesFile> open(String path,
-      {bool create = true, bool readOnly = false}) async {
+  static Future<NativeBytesFile> open(
+    String path, {
+    bool create = true,
+    bool readOnly = false,
+  }) async {
     final mode = _modeFor(path, create: create, readOnly: readOnly);
     final raf = await File(path).open(mode: mode);
     return NativeBytesFile._(raf, path, readOnly);
   }
 
-  static NativeBytesFile openSync(String path,
-      {bool create = true, bool readOnly = false}) {
+  static NativeBytesFile openSync(
+    String path, {
+    bool create = true,
+    bool readOnly = false,
+  }) {
     final mode = _modeFor(path, create: create, readOnly: readOnly);
     final raf = File(path).openSync(mode: mode);
     return NativeBytesFile._(raf, path, readOnly);
   }
 
-  static FileMode _modeFor(String path,
-      {required bool create, required bool readOnly}) {
+  static FileMode _modeFor(
+    String path, {
+    required bool create,
+    required bool readOnly,
+  }) {
     if (readOnly) return FileMode.read;
     // FileMode.append creates when missing and does not truncate; on the Dart
     // runtimes tested it still honours setPosition for random writes.
@@ -56,7 +72,7 @@ final class NativeBytesFile implements SyncBytesFile {
   @override
   Future<int> get length async {
     _checkOpen();
-    return _raf.length();
+    return _ordered(_raf.length);
   }
 
   @override
@@ -66,14 +82,20 @@ final class NativeBytesFile implements SyncBytesFile {
   }
 
   @override
-  Future<int> readAt(int offset, Uint8List dst,
-      {int start = 0, int? end}) async {
+  Future<int> readAt(
+    int offset,
+    Uint8List dst, {
+    int start = 0,
+    int? end,
+  }) async {
     _checkOpen();
     final e = end ?? dst.length;
     RangeError.checkValidRange(start, e, dst.length);
     if (offset < 0) throw RangeError.value(offset, 'offset');
-    await _raf.setPosition(offset);
-    return _raf.readIntoSync(dst, start, e);
+    return _ordered(() async {
+      await _raf.setPosition(offset);
+      return _raf.readInto(dst, start, e);
+    });
   }
 
   @override
@@ -87,15 +109,21 @@ final class NativeBytesFile implements SyncBytesFile {
   }
 
   @override
-  Future<int> writeAt(int offset, Uint8List src,
-      {int start = 0, int? end}) async {
+  Future<int> writeAt(
+    int offset,
+    Uint8List src, {
+    int start = 0,
+    int? end,
+  }) async {
     _checkWritable();
     final e = end ?? src.length;
     RangeError.checkValidRange(start, e, src.length);
     if (offset < 0) throw RangeError.value(offset, 'offset');
-    await _raf.setPosition(offset);
-    _raf.writeFromSync(src, start, e);
-    return e - start;
+    return _ordered(() async {
+      await _raf.setPosition(offset);
+      await _raf.writeFrom(src, start, e);
+      return e - start;
+    });
   }
 
   @override
@@ -111,8 +139,13 @@ final class NativeBytesFile implements SyncBytesFile {
 
   @override
   Future<int> append(Uint8List src, {int start = 0, int? end}) async {
-    final len = await length;
-    return writeAt(len, src, start: start, end: end);
+    _checkWritable();
+    final e = RangeError.checkValidRange(start, end, src.length);
+    return _ordered(() async {
+      await _raf.setPosition(await _raf.length());
+      await _raf.writeFrom(src, start, e);
+      return e - start;
+    });
   }
 
   @override
@@ -123,7 +156,7 @@ final class NativeBytesFile implements SyncBytesFile {
   Future<void> truncate(int newLength) async {
     _checkWritable();
     if (newLength < 0) throw RangeError.value(newLength, 'newLength');
-    await _raf.truncate(newLength);
+    await _ordered(() => _raf.truncate(newLength));
   }
 
   @override
@@ -136,7 +169,7 @@ final class NativeBytesFile implements SyncBytesFile {
   @override
   Future<void> flush() async {
     _checkOpen();
-    await _raf.flush();
+    await _ordered(_raf.flush);
   }
 
   @override
@@ -149,7 +182,7 @@ final class NativeBytesFile implements SyncBytesFile {
   Future<void> close() async {
     if (_closed) return;
     _closed = true;
-    await _raf.close();
+    await _ordered(_raf.close);
   }
 
   @override
@@ -175,5 +208,3 @@ final class NativeBytesFile implements SyncBytesFile {
   @override
   String toString() => 'NativeBytesFile($path, readOnly: $readOnly)';
 }
-
-
