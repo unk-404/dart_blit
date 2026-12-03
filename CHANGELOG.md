@@ -1,6 +1,8 @@
 # Changelog
 
-## 3.0.0-dev.1
+## 3.0.0
+
+- **Breaking:** import `package:blit/compat.dart` for the v0.2 `blit` facade. The default `BlitFile.open` mode now opens an existing file for reading. Use `advanced.dart` for backend selection and async I/O primitives.
 
 - Add typed file modes, positional range I/O, independent cursors and byte-codec contracts.
 - Bound concurrent I/O, submit unequal ranges to native queues and preserve per-range short reads.

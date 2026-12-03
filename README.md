@@ -1,6 +1,6 @@
 ﻿# blit
 
-## v3 preview
+## File and buffer API in v3
 
 Open a read-only positional handle with `BlitFile.open(path)`. Use
 `readExactlyAt(offset, length)` for structured data and `readIntoAt` to fill
