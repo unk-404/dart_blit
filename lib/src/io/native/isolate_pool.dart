@@ -1,4 +1,4 @@
-﻿/// Automatic isolate pool for native random-access I/O.
+/// Automatic isolate pool for native random-access I/O.
 ///
 /// Each worker isolate owns its own [MmapFile] handle; the pool dispatches
 /// independent `readAt`/`writeAt` requests to idle workers and applies
@@ -19,6 +19,7 @@
 library;
 
 import 'dart:async';
+import 'dart:collection';
 import 'dart:io';
 import 'dart:isolate';
 import 'dart:math' as math;
@@ -40,9 +41,9 @@ final class ParallelBytesFile implements BytesFile {
   final MmapFile _coordinator;
   final ReceivePort _replies = ReceivePort();
   final List<_Worker> _workers = <_Worker>[];
-  final List<_Job> _queue = <_Job>[];
+  final _queue = Queue<_Job>();
   final Map<int, _Job> _inflight = <int, _Job>{};
-  final List<Completer<void>> _queueWaiters = <Completer<void>>[];
+  final _queueWaiters = Queue<Completer<void>>();
   int _nextId = 1;
   bool _closed = false;
   bool _closing = false;
@@ -211,7 +212,7 @@ final class ParallelBytesFile implements BytesFile {
     if (maxQueue <= 0 || _queueWaiters.isEmpty) return;
     var slots = maxQueue - (_queue.length + _inflight.length);
     while (slots > 0 && _queueWaiters.isNotEmpty) {
-      final waiter = _queueWaiters.removeAt(0);
+      final waiter = _queueWaiters.removeFirst();
       if (!waiter.isCompleted) waiter.complete();
       slots--;
     }
@@ -236,7 +237,7 @@ final class ParallelBytesFile implements BytesFile {
         }
       }
       if (worker == null) break;
-      final job = _queue.removeAt(0);
+      final job = _queue.removeFirst();
       worker.busy = true;
       job.workerIndex = worker.index;
       _inflight[job.id] = job;
@@ -441,23 +442,12 @@ final class ParallelBytesFile implements BytesFile {
       final end = math.min(start + batchSize, offsets.length);
       final groupOffsets = offsets.sublist(start, end);
       final groupBlocks = blocks.sublist(start, end);
-      var bytes = 0;
-      for (final block in groupBlocks) {
-        bytes += block.length;
-      }
-      final joined = Uint8List(bytes);
-      final lengths = <int>[];
-      var position = 0;
-      for (final block in groupBlocks) {
-        joined.setRange(position, position + block.length, block);
-        lengths.add(block.length);
-        position += block.length;
-      }
+      final lengths = [for (final block in groupBlocks) block.length];
       futures.add(
         _submit('writeBatch', {
           'offsets': groupOffsets,
           'lengths': lengths,
-          'data': TransferableTypedData.fromList([joined]),
+          'data': TransferableTypedData.fromList(groupBlocks),
         }),
       );
     }
@@ -480,10 +470,10 @@ final class ParallelBytesFile implements BytesFile {
     RangeError.checkValidRange(start, e, src.length);
     if (offset < 0) throw RangeError.value(offset, 'offset');
     if (start == e) return 0;
-    final copy = Uint8List.fromList(Uint8List.sublistView(src, start, e));
+    final view = Uint8List.sublistView(src, start, e);
     final payload = await _submit('write', {
       'offset': offset,
-      'data': TransferableTypedData.fromList([copy]),
+      'data': TransferableTypedData.fromList([view]),
     });
     return payload as int;
   }
@@ -854,4 +844,3 @@ void _workerMain(List<Object> args) {
     }
   });
 }
-

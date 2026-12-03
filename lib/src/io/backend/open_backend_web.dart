@@ -5,6 +5,11 @@ import '../options.dart';
 
 /// Web backend selection: OPFS first, IndexedDB fallback.
 Future<BytesFile> openBackend(String path, FileOptions options) async {
+  if (options.exclusive) {
+    throw UnsupportedError(
+      'Atomic exclusive create is unavailable for this browser backend',
+    );
+  }
   try {
     return await opfs.openBytesFile(
       path,
@@ -23,4 +28,3 @@ Future<BytesFile> openBackend(String path, FileOptions options) async {
     }
   }
 }
-

@@ -28,7 +28,8 @@ final class Bytes implements Comparable<Bytes>, BytesLike {
   factory Bytes.fromUint8List(Uint8List data) => Bytes._(data, 0, data.length);
 
   /// Wraps a `Uint8List` view starting at [offsetInBytes].
-  factory Bytes.view(Uint8List data, [int offsetInBytes = 0, int? length]) {
+  factory Bytes.view(TypedData source, [int offsetInBytes = 0, int? length]) {
+    final data = source is Uint8List ? source : Uint8List.sublistView(source);
     final len = length ?? (data.length - offsetInBytes);
     RangeError.checkValidRange(offsetInBytes, offsetInBytes + len, data.length);
     return Bytes._(data, offsetInBytes, len);
@@ -80,10 +81,11 @@ final class Bytes implements Comparable<Bytes>, BytesLike {
   }
 
   /// Copies a range of [data].
-  factory Bytes.copyOf(Uint8List data, [int start = 0, int? end]) {
+  factory Bytes.copyOf(List<int> data, [int start = 0, int? end]) {
     final e = end ?? data.length;
     RangeError.checkValidRange(start, e, data.length);
-    return Bytes._(Uint8List.fromList(data.sublist(start, e)), 0, e - start);
+    final copy = Uint8List(e - start)..setRange(0, e - start, data, start);
+    return Bytes._(copy, 0, copy.length);
   }
 
   @override
@@ -91,14 +93,20 @@ final class Bytes implements Comparable<Bytes>, BytesLike {
   bool get isEmpty => _length == 0;
   bool get isNotEmpty => _length != 0;
 
-  /// Zero-copy mutable view.  Mutating it mutates the underlying buffer.
+  /// Read-only view over the borrowed byte range.
   @override
-  Uint8List asUint8List() =>
-      Uint8List.sublistView(_buffer, _offset, _offset + _length);
+  Uint8List asUint8List() => Uint8List.sublistView(
+    _buffer,
+    _offset,
+    _offset + _length,
+  ).asUnmodifiableView();
 
   /// Zero-copy `ByteData` view.
-  ByteData asByteData() =>
-      ByteData.sublistView(_buffer, _offset, _offset + _length);
+  ByteData asByteData() => ByteData.sublistView(
+    _buffer,
+    _offset,
+    _offset + _length,
+  ).asUnmodifiableView();
 
   /// Explicit copy (Rust's `to_vec`).
   Uint8List toUint8List() => Uint8List.fromList(asUint8List());
@@ -236,8 +244,11 @@ final class Bytes implements Comparable<Bytes>, BytesLike {
   int indexOf(int value, [int start = 0, int? end]) {
     final e = end ?? _length;
     RangeError.checkValidRange(start, e, _length);
-    final i = asUint8List().indexOf(value, start);
-    return i >= 0 && i < e ? i : -1;
+    final stop = _offset + e;
+    for (var i = _offset + start; i < stop; i++) {
+      if (_buffer[i] == value) return i - _offset;
+    }
+    return -1;
   }
 
   /// Lexicographic comparison.

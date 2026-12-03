@@ -43,6 +43,18 @@ void main() {
   });
 
   group('Bytes', () {
+    final source = data.asUint8List();
+    bench('bytes.copyOf.1MiB', () {
+      final owned = Bytes.copyOf(source);
+      _sink ^= owned[_index++ & 0xfffff];
+    });
+    bench('bytes.indexOf.64B x4096', () {
+      for (var i = 0; i < 4096; i++) {
+        final start = _index++ & 0xffff;
+        _sink += data.indexOf(256, start, start + 64);
+      }
+    });
+
     bench('bytes.slice x1024', () {
       for (var i = 0; i < 1024; i++) {
         final start = (_index++ * 7) & 0xFFFF;
@@ -137,7 +149,6 @@ void main() {
 
   {
     final scratch = BytesMut(1 << 16);
-    final copy = Uint8List(4096);
 
     bench('mem.getUint32', () {
       for (var i = 0; i < 4096; i++) {
@@ -159,7 +170,7 @@ void main() {
         final view = scratch.spareView(4096);
         view.fillRange(0, 4096, n & 0xFF);
         scratch.advance(4096);
-        _sink ^= copy[n & 4095];
+        _sink ^= view[n & 4095];
       }
     });
 

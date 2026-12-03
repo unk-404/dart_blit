@@ -1,5 +1,19 @@
 ﻿# blit
 
+## v3 preview
+
+Open a read-only positional handle with `BlitFile.open(path)`. Use
+`readExactlyAt(offset, length)` for structured data and `readIntoAt` to fill
+a caller-owned buffer. `readRanges` batches arbitrary lengths. Writers choose
+a `BlitOpenMode` explicitly and use `writeAllAt` or `replaceContents`.
+Independent sequential positions are available through `file.cursor()`.
+Import `package:blit/native.dart` for native mappings or `web.dart` for Blob,
+OPFS and IndexedDB. Atomic exclusive create is supported on native files.
+
+`Bytes.view` borrows its input, `Bytes.copyOf` owns a copy and `freeze`
+preserves snapshots. Typed views returned by `Bytes` are read-only.
+
+
 Zero-copy `Bytes` / `BytesMut`, async file I/O, and Web storage for Dart and
 Flutter. Native I/O is pure `dart:ffi`; Web I/O uses OPFS, IndexedDB, and Blob.
 No C compiler, native build hooks, or native assets.
@@ -56,7 +70,7 @@ await blit.copy('data.bin', 'backup.bin');
 
 final file = await blit.open('data.bin');
 final head = await file.readAt(0, 4096);
-await file.writeAt(0, head);
+await file.writeAllAt(0, head.asUint8List());
 await file.close();
 ```
 

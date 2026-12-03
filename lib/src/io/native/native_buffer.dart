@@ -46,7 +46,11 @@ final class NativeBuffer {
 
 /// Reuses native buffers by exact byte size.
 final class NativeBufferPool {
-  NativeBufferPool({this.maxPerSize = 8});
+  NativeBufferPool({this.maxPerSize = 8, this.maxCachedBytes = 32 << 20});
+
+  final int maxCachedBytes;
+  int _cachedBytes = 0;
+  int get cachedBytes => _cachedBytes;
 
   final int maxPerSize;
   final Map<int, List<NativeBuffer>> _free = {};
@@ -58,18 +62,27 @@ final class NativeBufferPool {
     final list = _free[length];
     if (list != null && list.isNotEmpty) {
       _cached--;
-      return list.removeLast();
+      final buffer = list.removeLast();
+      if (list.isEmpty) _free.remove(length);
+      _cachedBytes -= length;
+      if (zero) buffer.bytes.fillRange(0, length, 0);
+      return buffer;
     }
     return NativeBuffer.allocate(length, zero: zero);
   }
 
   void release(NativeBuffer buffer) {
     if (buffer.isDisposed) return;
+    if (_cachedBytes + buffer.length > maxCachedBytes || maxPerSize <= 0) {
+      buffer.dispose();
+      return;
+    }
     final list = _free.putIfAbsent(buffer.length, () => []);
     if (list.length >= maxPerSize) {
       buffer.dispose();
       return;
     }
+    _cachedBytes += buffer.length;
     list.add(buffer);
     _cached++;
   }
@@ -81,7 +94,7 @@ final class NativeBufferPool {
       }
     }
     _free.clear();
+    _cachedBytes = 0;
     _cached = 0;
   }
 }
-

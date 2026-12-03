@@ -19,6 +19,34 @@ Uint8List _pattern(int n, {int seed = 0}) =>
     Uint8List.fromList([for (var i = 0; i < n; i++) (seed + i * 17) & 0xFF]);
 
 void main() {
+  test(
+    'a single read spanning more chunks than the LRU preserves every byte',
+    () async {
+      final path = _newPath('wide');
+      final bytes = _pattern(8 * 145);
+      final writer = await openIdbBytesFile(
+        path,
+        chunkSize: 8,
+        databaseName: _dbName,
+      );
+      await writer.writeAt(0, bytes);
+      await writer.close();
+      final reader = await openIdbBytesFile(
+        path,
+        chunkSize: 8,
+        databaseName: _dbName,
+        readOnly: true,
+      );
+      try {
+        final out = Uint8List(bytes.length);
+        expect(await reader.readAt(1, out, start: 1), bytes.length - 1);
+        expect(out.sublist(1), bytes.sublist(1));
+      } finally {
+        await reader.close();
+        await deleteIdbFile(path, databaseName: _dbName);
+      }
+    },
+  );
   tearDownAll(() async {
     await shutdownIdbBackend();
   });

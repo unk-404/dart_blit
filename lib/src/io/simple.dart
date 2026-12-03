@@ -3,13 +3,46 @@ library;
 
 import 'dart:typed_data';
 
+import 'source.dart';
+import 'errors.dart';
+
 import '../core/bytes.dart';
 import 'async_io.dart';
 import 'async_file.dart';
 import 'options.dart';
 
 /// Simple random-access file facade.
-final class BlitFile {
+final class BlitFile implements BlitBatchSource {
+  static Future<BlitFile> open(
+    String path, {
+    BlitOpenMode mode = BlitOpenMode.readExisting,
+    PerformanceProfile profile = PerformanceProfile.auto,
+  }) async {
+    final options = switch (mode) {
+      BlitOpenMode.readExisting => const FileOptions(
+        mode: FileMode.read,
+        create: false,
+      ),
+      BlitOpenMode.readWriteExisting => const FileOptions(
+        mode: FileMode.readWrite,
+        create: false,
+      ),
+      BlitOpenMode.openOrCreate => const FileOptions(mode: FileMode.readWrite),
+      BlitOpenMode.createNew => const FileOptions(
+        mode: FileMode.readWrite,
+        exclusive: true,
+      ),
+      BlitOpenMode.replace => const FileOptions(
+        mode: FileMode.write,
+        truncate: true,
+      ),
+    };
+    return BlitFile._(
+      await AsyncFile.open(path, options: options.copyWith(profile: profile)),
+    );
+  }
+
+  BlitCursor cursor({int position = 0}) => BlitCursor._(this, position);
   BlitFile._(this._file);
 
   factory BlitFile.fromFile(AsyncFile file) => BlitFile._(file);
@@ -20,6 +53,7 @@ final class BlitFile {
 
   Future<int> get size => _file.length;
 
+  @override
   Future<int> get length => size;
 
   bool get isClosed => _file.isClosed;
@@ -35,14 +69,63 @@ final class BlitFile {
     return Bytes.view(out, 0, n);
   }
 
-  Future<void> write(Object data) async {
-    final bytes = _asBytes(data);
-    await _file.truncate(0);
-    await _file.writeAt(0, IoSlice(bytes));
+  @override
+  Future<int> readIntoAt(int offset, Uint8List destination) =>
+      _file.readAt(offset, ReadBuf(destination));
+
+  Future<Bytes> readExactlyAt(int offset, int length) async {
+    if (offset < 0) throw RangeError.value(offset, 'offset');
+    final out = Uint8List(length);
+    final dst = ReadBuf(out);
+    while (dst.hasRemaining) {
+      if (await _file.readAt(offset + dst.filled, dst) == 0) {
+        throw EndOfFileException(
+          'Read ${dst.filled} of $length bytes at $offset',
+          path: path,
+        );
+      }
+    }
+    return Bytes.fromUint8List(out);
   }
 
-  Future<void> writeAt(int offset, Object data) async {
-    await _file.writeAt(offset, IoSlice(_asBytes(data)));
+  @override
+  Future<List<int>> readIntoRanges(List<ReadIntoRange> ranges) =>
+      _file.readMany([
+        for (final r in ranges) ReadRequest(r.offset, ReadBuf(r.destination)),
+      ]);
+
+  @override
+  Future<List<Bytes>> readRanges(List<ReadRange> ranges) async {
+    final buffers = [for (final r in ranges) Uint8List(r.length)];
+    final counts = await readIntoRanges([
+      for (var i = 0; i < ranges.length; i++)
+        ReadIntoRange(ranges[i].offset, buffers[i]),
+    ]);
+    return [
+      for (var i = 0; i < buffers.length; i++)
+        Bytes.view(buffers[i], 0, counts[i]),
+    ];
+  }
+
+  Future<void> replaceContents(Uint8List bytes) async {
+    await _file.truncate(0);
+    await writeAllAt(0, bytes);
+  }
+
+  Future<void> write(Object data) => replaceContents(_asBytes(data));
+
+  Future<int> writeAt(int offset, Uint8List source) =>
+      _file.writeAt(offset, IoSlice(source));
+
+  Future<void> writeAllAt(int offset, Uint8List bytes) async {
+    if (offset < 0) throw RangeError.value(offset, 'offset');
+    var done = 0;
+    while (done < bytes.length) {
+      final n = await _file.writeAt(offset + done, IoSlice(bytes, start: done));
+      if (n <= 0 || n > bytes.length - done)
+        throw BlitIOException('Invalid write count $n', path: path);
+      done += n;
+    }
   }
 
   Future<void> append(Object data) async {
@@ -53,9 +136,57 @@ final class BlitFile {
 
   Future<void> truncate(int newLength) => _file.truncate(newLength);
 
+  @override
   Future<void> close() => _file.close();
 
   Future<void> delete() => _file.delete();
+}
+
+/// Ordered sequential operations over an independent logical file position.
+final class BlitCursor {
+  BlitCursor._(this._file, this._position) {
+    if (_position < 0) throw RangeError.value(_position, 'position');
+  }
+  final BlitFile _file;
+  int _position;
+  int get position => _position;
+  Future<void> _tail = Future.value();
+
+  Future<T> _ordered<T>(Future<T> Function() operation) {
+    final result = _tail.then((_) => operation());
+    _tail = result.then<void>((_) {}, onError: (Object _, StackTrace _) {});
+    return result;
+  }
+
+  Future<int> readInto(Uint8List destination) => _ordered(() async {
+    final n = await _file.readIntoAt(_position, destination);
+    _position += n;
+    return n;
+  });
+
+  Future<void> writeAll(Uint8List source) => _ordered(() async {
+    var done = 0;
+    while (done < source.length) {
+      final n = await _file.writeAt(
+        _position,
+        Uint8List.sublistView(source, done),
+      );
+      if (n <= 0 || n > source.length - done)
+        throw BlitIOException('Invalid write count $n', path: _file.path);
+      done += n;
+      _position += n;
+    }
+  });
+
+  Future<Bytes> readToEnd({int? maxSize}) => _ordered(() async {
+    final size = await _file.length;
+    final remaining = _position < size ? size - _position : 0;
+    if (maxSize != null && remaining > maxSize)
+      throw RangeError.range(remaining, 0, maxSize);
+    final bytes = await _file.readExactlyAt(_position, remaining);
+    _position += remaining;
+    return bytes;
+  });
 }
 
 /// Simple top-level API.
@@ -117,8 +248,31 @@ final class Blit {
   }
 
   Future<void> copy(String from, String to) async {
-    final data = await read(from);
-    await write(to, data);
+    final input = await BlitFile.open(from);
+    try {
+      if (from == to) return;
+      final output = await BlitFile.open(to, mode: BlitOpenMode.openOrCreate);
+      try {
+        final length = await input.length;
+        final buffer = Uint8List(length.clamp(0, 1 << 20));
+        var offset = 0;
+        while (offset < length) {
+          final take = (length - offset).clamp(0, buffer.length);
+          final n = await input.readIntoAt(
+            offset,
+            Uint8List.sublistView(buffer, 0, take),
+          );
+          if (n == 0) throw EndOfFileException('Short file copy', path: from);
+          await output.writeAllAt(offset, Uint8List.sublistView(buffer, 0, n));
+          offset += n;
+        }
+        if (await output.length != length) await output.truncate(length);
+      } finally {
+        await output.close();
+      }
+    } finally {
+      await input.close();
+    }
   }
 
   Future<void> delete(String path) async {
@@ -149,4 +303,3 @@ Uint8List _asBytes(Object data) {
   if (data is List<int>) return Uint8List.fromList(data);
   throw ArgumentError.value(data, 'data', 'expected bytes');
 }
-

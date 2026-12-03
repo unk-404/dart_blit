@@ -50,22 +50,6 @@ final class AsyncFile implements AsyncRead, AsyncWrite {
     String path, {
     FileOptions options = const FileOptions(),
   }) async {
-    if (options.exclusive && options.create) {
-      var exists = false;
-      try {
-        final probe = await openBackend(
-          path,
-          options.copyWith(create: false, mode: FileMode.read),
-        );
-        await probe.close();
-        exists = true;
-      } catch (_) {
-        // Missing file: proceed with the exclusive create.
-      }
-      if (exists) {
-        throw BlitIOException('file already exists', path: path);
-      }
-    }
     final BytesFile backend;
     try {
       backend = await openBackend(path, options);
@@ -77,7 +61,12 @@ final class AsyncFile implements AsyncRead, AsyncWrite {
     }
     final file = AsyncFile._(path, backend, options);
     if (options.truncate && options.writable) {
-      await backend.truncate(0);
+      try {
+        await backend.truncate(0);
+      } catch (_) {
+        await backend.close();
+        rethrow;
+      }
     }
     return file;
   }
@@ -194,10 +183,22 @@ final class AsyncFile implements AsyncRead, AsyncWrite {
         return out;
       }
       if (_backend.supportsConcurrentReads) {
-        return Future.wait([
-          for (final request in requests)
-            readAt(request.offset, request.dst, cancel: cancel),
-        ]);
+        final counts = <int>[];
+        var group = <Future<int>>[];
+        var bytes = 0;
+        for (final request in requests) {
+          if (group.isNotEmpty &&
+              (group.length == 32 ||
+                  bytes + request.dst.remaining > (8 << 20))) {
+            counts.addAll(await Future.wait(group));
+            group = [];
+            bytes = 0;
+          }
+          bytes += request.dst.remaining;
+          group.add(readAt(request.offset, request.dst, cancel: cancel));
+        }
+        counts.addAll(await Future.wait(group));
+        return counts;
       }
     }
     final out = <int>[];
@@ -246,21 +247,6 @@ final class AsyncFile implements AsyncRead, AsyncWrite {
         }
         return [for (final request in requests) request.src.length];
       }
-      final span = await _tryMergeSpan(requests, cancel: cancel);
-      if (span != null) {
-        final n = await writeAt(
-          span.offset,
-          IoSlice(span.bytes),
-          cancel: cancel,
-        );
-        if (n != span.bytes.length) {
-          throw BlitIOException(
-            'short batch write: $n of ${span.bytes.length}',
-            path: path,
-          );
-        }
-        return [for (final request in requests) request.src.length];
-      }
     }
     final out = <int>[];
     for (final request in requests) {
@@ -298,44 +284,6 @@ final class AsyncFile implements AsyncRead, AsyncWrite {
     return (offset: requests.first.offset, bytes: out);
   }
 
-  /// Coalesces clustered, non-contiguous writes into one read-modify-write.
-  Future<({int offset, Uint8List bytes})?> _tryMergeSpan(
-    List<WriteRequest> requests, {
-    CancelToken? cancel,
-  }) async {
-    if (options.mode == FileMode.write) return null;
-    var total = 0;
-    var min = requests.first.offset;
-    var max = requests.first.offset + requests.first.src.length;
-    for (final request in requests) {
-      if (request.offset < min) min = request.offset;
-      final end = request.offset + request.src.length;
-      if (end > max) max = end;
-      total += request.src.length;
-    }
-    final span = max - min;
-    if (span <= 0 || span > 1024 * 1024) return null;
-    if (span > total * 8) return null;
-    final out = Uint8List(span);
-    try {
-      await readAt(min, ReadBuf(out), cancel: cancel);
-    } on CancelledException {
-      rethrow;
-    } catch (_) {
-      return null;
-    }
-    for (final request in requests) {
-      final at = request.offset - min;
-      out.setRange(
-        at,
-        at + request.src.length,
-        request.src.bytes,
-        request.src.start,
-      );
-    }
-    return (offset: min, bytes: out);
-  }
-
   /// Reads into [dst] without a Dart-side intermediate buffer.
   Future<int> readAtUnsafe(
     int offset,
@@ -343,12 +291,18 @@ final class AsyncFile implements AsyncRead, AsyncWrite {
     int length, {
     CancelToken? cancel,
   }) {
+    _checkReadable();
+    cancel?.throwIfCancelled(path: path);
+    if (length < 0) throw RangeError.value(length, 'length');
+    if (offset < 0) throw RangeError.value(offset, 'offset');
     final backend = _backend;
     if (backend is AddressIo) {
-      return _guard(
-        'readAtUnsafe',
-        () async =>
-            (backend as AddressIo).readAtAddress(offset, dst.address, length),
+      return _track(
+        _guard(
+          'readAtUnsafe',
+          () async =>
+              (backend as AddressIo).readAtAddress(offset, dst.address, length),
+        ),
       );
     }
     return readAt(offset, ReadBuf(dst.view(length)), cancel: cancel);
@@ -361,12 +315,21 @@ final class AsyncFile implements AsyncRead, AsyncWrite {
     int length, {
     CancelToken? cancel,
   }) {
+    _checkWritable();
+    cancel?.throwIfCancelled(path: path);
+    if (length < 0) throw RangeError.value(length, 'length');
+    if (offset < 0) throw RangeError.value(offset, 'offset');
     final backend = _backend;
     if (backend is AddressIo) {
-      return _guard(
-        'writeAtUnsafe',
-        () async =>
-            (backend as AddressIo).writeAtAddress(offset, src.address, length),
+      return _track(
+        _guard(
+          'writeAtUnsafe',
+          () async => (backend as AddressIo).writeAtAddress(
+            offset,
+            src.address,
+            length,
+          ),
+        ),
       );
     }
     return writeAt(offset, IoSlice(src.view(length)), cancel: cancel);
@@ -422,7 +385,10 @@ final class AsyncFile implements AsyncRead, AsyncWrite {
     }
   }
 
-  Future<void> close() async {
+  Future<void>? _closeFuture;
+  Future<void> close() => _closeFuture ??= _close();
+
+  Future<void> _close() async {
     if (_closed || _closing) return;
     _closing = true;
     try {

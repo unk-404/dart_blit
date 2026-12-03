@@ -24,9 +24,12 @@ extension AsyncFileNative on AsyncFile {
       if (n != length) throw StateError('short native read: $n of $length');
       return buffer;
     } catch (_) {
-      pool?.release(buffer);
+      if (pool == null) {
+        buffer.dispose();
+      } else {
+        pool.release(buffer);
+      }
       rethrow;
     }
   }
 }
-

@@ -4,6 +4,28 @@ import 'package:blit/bytes.dart';
 import 'package:test/test.dart';
 
 void main() {
+  test(
+    'freeze detaches writable aliases and keeps repeated snapshots bounded',
+    () {
+      final builder = BytesMut(1024)..putUint8(1);
+      final alias = builder.asUint8List();
+      final first = builder.freeze();
+      alias[0] = 2;
+      expect(first[0], 1);
+      for (var i = 0; i < 20; i++) {
+        builder.clear();
+        builder.putUint8(i);
+        expect(builder.freeze()[0], i);
+        expect(builder.capacity, 1024);
+      }
+      expect(() => first.asUint8List()[0] = 4, throwsUnsupportedError);
+      final source = Uint8List.fromList([9, 1, 2, 9]);
+      final copy = Bytes.copyOf(source, 1, 3);
+      source[1] = 7;
+      expect(copy.asUint8List(), [1, 2]);
+      expect(Bytes.view(source).indexOf(2, 0, 2), -1);
+    },
+  );
   group('Bytes', () {
     test('fromUint8List is zero-copy', () {
       final backing = Uint8List.fromList([1, 2, 3, 4]);

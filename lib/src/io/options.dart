@@ -1,6 +1,14 @@
 /// Standardized open options for v0.2.0.
 library;
 
+enum BlitOpenMode {
+  readExisting,
+  readWriteExisting,
+  openOrCreate,
+  createNew,
+  replace,
+}
+
 enum FileMode { read, write, readWrite }
 
 enum Durability { none, data, full }

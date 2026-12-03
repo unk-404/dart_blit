@@ -23,6 +23,34 @@ void main() {
     if (dir.existsSync()) dir.deleteSync(recursive: true);
   });
 
+  test('v3 positional reads, independent cursor and short EOF', () async {
+    final f = await BlitFile.open(path, mode: BlitOpenMode.createNew);
+    try {
+      await f.writeAllAt(0, Uint8List.fromList([1, 2, 3, 4]));
+      final ranges = await f.readRanges([
+        const ReadRange(1, 2),
+        const ReadRange(3, 3),
+      ]);
+      expect(ranges.map((r) => r.toUint8List()), [
+        [2, 3],
+        [4],
+      ]);
+      final cursor = f.cursor(position: 1);
+      expect((await cursor.readToEnd()).toUint8List(), [2, 3, 4]);
+      expect((await f.readExactlyAt(0, 2)).toUint8List(), [1, 2]);
+      await expectLater(
+        f.readExactlyAt(3, 2),
+        throwsA(isA<EndOfFileException>()),
+      );
+      await expectLater(
+        BlitFile.open(path, mode: BlitOpenMode.createNew),
+        throwsA(isA<BlitIOException>()),
+      );
+    } finally {
+      await f.close();
+    }
+  });
+
   test('simple API write/read/append/exists/delete', () async {
     expect(await blit.exists(path), isFalse);
     await blit.write(path, Uint8List.fromList([1, 2, 3]));

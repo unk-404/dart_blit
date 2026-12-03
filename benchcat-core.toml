@@ -135,3 +135,17 @@ note = "1 byte - fixed destination"
 unit = "MiB/s"
 value = "value * 4096 / 1048576"
 group = "Reader/Writer"
+
+[[row]]
+id = "Bytes bytes.copyOf.1MiB"
+label = "Owned copy · 1 MiB"
+value = "value * 1048576 / 1073741824"
+unit = "GiB/s"
+group = "Bytes"
+
+[[row]]
+id = "Bytes bytes.indexOf.64B x4096"
+label = "Bounded search · 64 B miss"
+value = "value * 4096 / 1000000"
+unit = "Msearch/s"
+group = "Bytes"

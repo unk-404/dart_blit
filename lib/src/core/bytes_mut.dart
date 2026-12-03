@@ -18,6 +18,7 @@ final class BytesMut implements BytesLike {
   int _start;
   int _length;
   bool _frozen;
+  bool _writableViewEscaped = false;
 
   BytesMut([int capacity = 0])
     : _data = Uint8List(capacity < 0 ? 0 : capacity),
@@ -50,14 +51,16 @@ final class BytesMut implements BytesLike {
 
   /// Zero-copy view of the visible range.
   @override
-  Uint8List asUint8List() =>
-      Uint8List.sublistView(_data, _start, _start + _length);
+  Uint8List asUint8List() {
+    _ensureWritable(0);
+    _writableViewEscaped = true;
+    return Uint8List.sublistView(_data, _start, _start + _length);
+  }
 
-  ByteData asByteData() =>
-      ByteData.sublistView(_data, _start, _start + _length);
+  ByteData asByteData() => ByteData.sublistView(asUint8List());
 
   /// Explicit copy.
-  Uint8List toUint8List() => Uint8List.fromList(asUint8List());
+  Uint8List toUint8List() => _data.sublist(_start, _start + _length);
 
   /// Ensures capacity for [additional] bytes and unfreezes if needed.
   void _ensureWritable(int additional) {
@@ -70,11 +73,14 @@ final class BytesMut implements BytesLike {
       return;
     }
 
-    var newCapacity = _data.isEmpty ? 8 : _data.length * 2;
+    var newCapacity = _data.length;
+    if (newCapacity < needed)
+      newCapacity = newCapacity == 0 ? 8 : newCapacity * 2;
     if (newCapacity < needed) newCapacity = needed;
     final next = Uint8List(newCapacity);
     next.setRange(0, _length, _data, _start);
     _data = next;
+    _writableViewEscaped = false;
     _start = 0;
     _frozen = false;
   }
@@ -101,8 +107,14 @@ final class BytesMut implements BytesLike {
   ///
   /// The view shares memory; the next mutation of this `BytesMut` copies.
   Bytes freeze() {
+    return _snapshot(_start, _length);
+  }
+
+  Bytes _snapshot(int start, int length) {
+    if (length == 0) return Bytes.empty;
+    if (_writableViewEscaped) return Bytes.copyOf(_data, start, start + length);
     _frozen = true;
-    return Bytes.view(_data, _start, _length);
+    return Bytes.view(_data, start, length);
   }
 
   /// Returns the first [at] bytes as an immutable view and advances self.
@@ -113,8 +125,7 @@ final class BytesMut implements BytesLike {
     if (at < 0 || at > _length) {
       throw RangeError.range(at, 0, _length, 'at');
     }
-    final out = Bytes.view(_data, _start, at);
-    _frozen = true;
+    final out = _snapshot(_start, at);
     _start += at;
     _length -= at;
     return out;
@@ -128,8 +139,7 @@ final class BytesMut implements BytesLike {
     if (at < 0 || at > _length) {
       throw RangeError.range(at, 0, _length, 'at');
     }
-    final out = Bytes.view(_data, _start + at, _length - at);
-    _frozen = true;
+    final out = _snapshot(_start + at, _length - at);
     _length = at;
     return out;
   }
@@ -151,6 +161,7 @@ final class BytesMut implements BytesLike {
   Uint8List spareView(int count) {
     if (count < 0) throw RangeError.value(count, 'count');
     _ensureWritable(count);
+    _writableViewEscaped = true;
     final base = _start + _length;
     return Uint8List.sublistView(_data, base, base + count);
   }

@@ -1,4 +1,4 @@
-﻿/// IndexedDB-backed random-access file.
+/// IndexedDB-backed random-access file.
 ///
 /// This is *not* an IndexedDB wrapper API. It maps the existing [BytesFile]
 /// operations onto a shared object store:
@@ -173,30 +173,33 @@ final class WebIndexedDbBytesFile implements BytesFile {
     }
   }
 
-  Future<void> _loadChunks(
-    Iterable<int> indices, {
-    bool readOnly = false,
-  }) async {
+  // Keep this operation's references alive independently of the small LRU.
+  Future<Map<int, Uint8List>> _loadChunks(Iterable<int> indices) async {
+    final chunks = <int, Uint8List>{};
     final missing = <int>[];
     for (final index in indices) {
-      if (!_cache.containsKey(index)) missing.add(index);
+      final cached = _cache[index];
+      if (cached == null) {
+        missing.add(index);
+      } else {
+        chunks[index] = cached;
+      }
     }
-    if (missing.isEmpty) return;
-    final keys = <String>[
+    if (missing.isEmpty) return chunks;
+    final values = await _store.getMany([
       for (final index in missing) idbChunkKey(path, index),
-    ];
-    final values = await _store.getMany(keys);
+    ]);
     for (var i = 0; i < missing.length; i++) {
       final raw = values[i];
       if (raw == null) continue;
-      final chunk = Uint8List(chunkSize);
-      final n = math.min(raw.length, chunkSize);
-      chunk.setRange(0, n, raw);
+      final chunk = raw.length == chunkSize
+          ? raw
+          : (Uint8List(chunkSize)
+              ..setRange(0, math.min(raw.length, chunkSize), raw));
+      chunks[missing[i]] = chunk;
       _putCache(missing[i], chunk);
     }
-    // Do not cache absent chunks here: a sparse file must not fill the LRU
-    // with zero blocks.
-    if (readOnly) return;
+    return chunks;
   }
 
   @override
@@ -215,24 +218,25 @@ final class WebIndexedDbBytesFile implements BytesFile {
       if (offset >= _length) return 0;
       final want = math.min(e - start, _length - offset);
       if (want <= 0) return 0;
-      final first = offset ~/ chunkSize;
       final last = (offset + want - 1) ~/ chunkSize;
-      await _loadChunks([
-        for (var i = first; i <= last; i++) i,
-      ], readOnly: true);
       var done = 0;
       while (done < want) {
-        final absolute = offset + done;
-        final index = absolute ~/ chunkSize;
-        final inChunk = absolute % chunkSize;
-        final take = math.min(want - done, chunkSize - inChunk);
-        final cached = _cache[index];
-        if (cached == null) {
-          dst.fillRange(start + done, start + done + take, 0);
-        } else {
-          dst.setRange(start + done, start + done + take, cached, inChunk);
+        final first = (offset + done) ~/ chunkSize;
+        final stop = math.min(last + 1, first + _cacheChunks);
+        final chunks = await _loadChunks([
+          for (var i = first; i < stop; i++) i,
+        ]);
+        for (var i = first; i < stop; i++) {
+          final inChunk = (offset + done) % chunkSize;
+          final take = math.min(want - done, chunkSize - inChunk);
+          final chunk = chunks[i];
+          if (chunk == null) {
+            dst.fillRange(start + done, start + done + take, 0);
+          } else {
+            dst.setRange(start + done, start + done + take, chunk, inChunk);
+          }
+          done += take;
         }
-        done += take;
       }
       return done;
     });
@@ -256,7 +260,7 @@ final class WebIndexedDbBytesFile implements BytesFile {
       if (newEnd > kMaxLogicalLength) {
         throw RangeError.value(newEnd, 'offset', 'web offset exceeds 2^53');
       }
-      if (newEnd > _length) _length = newEnd;
+
       final first = offset ~/ chunkSize;
       final last = (newEnd - 1) ~/ chunkSize;
       final partial = <int>[];
@@ -265,9 +269,7 @@ final class WebIndexedDbBytesFile implements BytesFile {
         final covers = offset <= chunkStart && newEnd >= chunkStart + chunkSize;
         if (!covers) partial.add(index);
       }
-      if (partial.isNotEmpty) {
-        await _loadChunks(partial, readOnly: false);
-      }
+      final originals = await _loadChunks(partial);
       final dirty = <int, Uint8List>{};
       var done = 0;
       while (done < length) {
@@ -275,7 +277,10 @@ final class WebIndexedDbBytesFile implements BytesFile {
         final index = absolute ~/ chunkSize;
         final inChunk = absolute % chunkSize;
         final take = math.min(length - done, chunkSize - inChunk);
-        final chunk = dirty[index] ?? _cachedChunk(index);
+        final original = originals[index];
+        final chunk = original == null
+            ? Uint8List(chunkSize)
+            : Uint8List.fromList(original);
         chunk.setRange(inChunk, inChunk + take, src, start + done);
         dirty[index] = chunk;
         done += take;
@@ -287,6 +292,7 @@ final class WebIndexedDbBytesFile implements BytesFile {
       for (final entry in dirty.entries) {
         _putCache(entry.key, entry.value);
       }
+      if (newEnd > _length) _length = newEnd;
       _metaDirty = true;
       return length;
     });
@@ -609,5 +615,3 @@ Future<void> shutdownIdbBackend() async {
   }
   _IdbStore._instances.clear();
 }
-
-

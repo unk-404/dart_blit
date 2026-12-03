@@ -23,7 +23,7 @@ final class _WebArena {
 
   final _WasmMemory _memory;
   ByteData? _data;
-  int _bump = 0;
+  int _bump = _headerBytes; // Offset zero represents an empty free list.
   int _freeHead = 0;
 
   JSArrayBuffer get buffer => _memory.buffer;
