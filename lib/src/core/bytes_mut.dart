@@ -74,8 +74,9 @@ final class BytesMut implements BytesLike {
     }
 
     var newCapacity = _data.length;
-    if (newCapacity < needed)
+    if (newCapacity < needed) {
       newCapacity = newCapacity == 0 ? 8 : newCapacity * 2;
+    }
     if (newCapacity < needed) newCapacity = needed;
     final next = Uint8List(newCapacity);
     next.setRange(0, _length, _data, _start);

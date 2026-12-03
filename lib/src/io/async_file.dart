@@ -11,6 +11,7 @@ import 'cancel.dart';
 import 'errors.dart';
 import 'backend/open_backend.dart';
 import 'options.dart';
+import 'source.dart';
 import '../unsafe/bytes.dart';
 
 /// One read request for [AsyncFile.readMany].
@@ -162,50 +163,75 @@ final class AsyncFile implements AsyncRead, AsyncWrite {
     List<ReadRequest> requests, {
     CancelToken? cancel,
   }) async {
+    _checkReadable();
     cancel?.throwIfCancelled(path: path);
-    if (requests.length > 1) {
-      final merged = _tryMergeReadContiguous(requests);
+    for (final request in requests) {
+      if (request.offset < 0) throw RangeError.value(request.offset, 'offset');
+    }
+    return _track(_readMany(requests, cancel));
+  }
+
+  Future<List<int>> _readMany(
+    List<ReadRequest> requests,
+    CancelToken? cancel,
+  ) async {
+    final backend = _backend;
+    final counts = <int>[];
+    for (var start = 0; start < requests.length;) {
+      cancel?.throwIfCancelled(path: path);
+      var end = start;
+      var size = 0;
+      while (end < requests.length && end - start < 32) {
+        final length = requests[end].dst.remaining;
+        if (end > start && size + length > (8 << 20)) break;
+        size += length;
+        end++;
+      }
+      final group = requests.sublist(start, end);
+      final merged = group.length > 1 ? _tryMergeReadContiguous(group) : null;
       if (merged != null) {
-        final bytes = Uint8List(merged.total);
-        final n = await readAt(merged.offset, ReadBuf(bytes), cancel: cancel);
-        final out = <int>[];
+        final data = Uint8List(merged.total);
+        final n = await _readAtImpl(merged.offset, ReadBuf(data));
         var base = 0;
-        for (final request in requests) {
+        for (final request in group) {
           final want = request.dst.remaining;
           final available = (n - base).clamp(0, want);
           if (available > 0) {
-            request.dst.unfilled.setRange(0, available, bytes, base);
+            request.dst.unfilled.setRange(0, available, data, base);
             request.dst.advance(available);
           }
-          out.add(available);
+          counts.add(available);
           base += want;
         }
-        return out;
-      }
-      if (_backend.supportsConcurrentReads) {
-        final counts = <int>[];
-        var group = <Future<int>>[];
-        var bytes = 0;
-        for (final request in requests) {
-          if (group.isNotEmpty &&
-              (group.length == 32 ||
-                  bytes + request.dst.remaining > (8 << 20))) {
-            counts.addAll(await Future.wait(group));
-            group = [];
-            bytes = 0;
-          }
-          bytes += request.dst.remaining;
-          group.add(readAt(request.offset, request.dst, cancel: cancel));
+      } else if (backend is RangeReadBackend && group.length > 1) {
+        final result = await _guard(
+          'readMany',
+          () => backend.readBatchInto([
+            for (final r in group) ReadIntoRange(r.offset, r.dst.unfilled),
+          ]),
+        );
+        if (result.length != group.length) {
+          throw StateError('Incomplete batch response');
         }
-        counts.addAll(await Future.wait(group));
-        return counts;
+        for (var i = 0; i < group.length; i++) {
+          group[i].dst.advance(result[i]);
+        }
+        counts.addAll(result);
+      } else if (backend.supportsConcurrentReads) {
+        counts.addAll(
+          await Future.wait([
+            for (final r in group) _readAtImpl(r.offset, r.dst),
+          ]),
+        );
+      } else {
+        for (final r in group) {
+          cancel?.throwIfCancelled(path: path);
+          counts.add(await _readAtImpl(r.offset, r.dst));
+        }
       }
+      start = end;
     }
-    final out = <int>[];
-    for (final request in requests) {
-      out.add(await readAt(request.offset, request.dst, cancel: cancel));
-    }
-    return out;
+    return counts;
   }
 
   ({int offset, int total})? _tryMergeReadContiguous(

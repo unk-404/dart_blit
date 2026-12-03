@@ -1,4 +1,4 @@
-﻿/// Linux `io_uring` file backend, built on the pure-Dart `io_uring` package.
+/// Linux `io_uring` file backend, built on the pure-Dart `io_uring` package.
 ///
 /// Linux-only.  `io_uring` uses raw syscalls + mmap; there is no C shim,
 /// `liburing` dependency or native asset.
@@ -11,13 +11,14 @@ import 'dart:typed_data';
 import 'package:io_uring/io_uring.dart';
 
 import '../bytes_file.dart';
+import '../source.dart';
 
 /// A [BytesFile] backed by Linux `io_uring` SQ/CQ rings.
 ///
 /// One reaper isolate is created per open file by [UringLoop].  For high queue
 /// depth use [readMany] / [writeMany]; they submit one batch and reap with a
 /// single `io_uring_enter`.
-final class UringBytesFile implements BytesFile {
+final class UringBytesFile implements RangeReadBackend {
   UringBytesFile._(
     this.path,
     this.readOnly,
@@ -281,6 +282,44 @@ final class UringBytesFile implements BytesFile {
     }
   }
 
+  @override
+  Future<List<int>> readBatchInto(List<ReadIntoRange> ranges) async {
+    _checkOpen();
+    final buffers = <UringBuffer>[];
+    final indices = <int>[];
+    final ops = <UringOp>[];
+    final counts = List<int>.filled(ranges.length, 0);
+    try {
+      for (var i = 0; i < ranges.length; i++) {
+        final r = ranges[i];
+        if (r.offset < 0) throw RangeError.value(r.offset);
+        if (r.destination.isEmpty) continue;
+        final buffer = _acquireBuffer(r.destination.length);
+        buffers.add(buffer);
+        indices.add(i);
+        ops.add(_readOp(buffer, r.destination.length, r.offset));
+      }
+      final completions = await Future.wait(_loop.runAll(ops));
+      for (var i = 0; i < completions.length; i++) {
+        final cqe = completions[i];
+        if (cqe.isError) {
+          throw IoUringException.fromCompletion(
+            cqe.result,
+            operation: 'readBatchInto',
+          );
+        }
+        final index = indices[i];
+        ranges[index].destination.setRange(0, cqe.result, buffers[i].bytes);
+        counts[index] = cqe.result;
+      }
+      return counts;
+    } finally {
+      for (final buffer in buffers) {
+        _releaseBuffer(buffer);
+      }
+    }
+  }
+
   /// Batched positional writes; one native buffer per range and one submit.
   Future<List<int>> writeMany(List<int> offsets, List<Uint8List> blocks) async {
     _checkWritable();
@@ -424,4 +463,3 @@ Future<UringBytesFile> openUringBytesFile(
   entries: entries,
   sharedLoop: sharedLoop,
 );
-

@@ -1,4 +1,4 @@
-﻿/// Automatic native read engine selection.
+/// Automatic native read engine selection.
 ///
 /// [ReadFast] is a read-optimized [BytesFile] facade.  It chooses a backend
 /// from the platform and file size, then keeps the chosen engine visible for
@@ -20,6 +20,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'bytes_file.dart';
+import 'source.dart';
 import 'native/isolate_pool.dart';
 import 'native/uring_file.dart';
 
@@ -39,10 +40,14 @@ enum ReadFastEngine {
 }
 
 /// A read-optimized [BytesFile] with automatic backend selection.
-final class ReadFast implements BytesFile {
+final class ReadFast implements RangeReadBackend {
   ReadFast._(this._backend, this.engine, this.workers, this.mappedReadOnly);
 
-  final BytesFile _backend;
+  final RangeReadBackend _backend;
+
+  @override
+  Future<List<int>> readBatchInto(List<ReadIntoRange> ranges) =>
+      _backend.readBatchInto(ranges);
 
   /// Backend selected at open time.
   final ReadFastEngine engine;
@@ -137,7 +142,12 @@ final class ReadFast implements BytesFile {
       math.max(4, Platform.numberOfProcessors - 1),
     );
     final selectedWorkers =
-        workers ?? (size <= 64 << 20 ? math.min(8, cpuWorkers) : cpuWorkers);
+        workers ??
+        (size <= (1 << 20)
+            ? 1
+            : size <= (64 << 20)
+            ? math.min(8, cpuWorkers)
+            : cpuWorkers);
     if (selectedWorkers < 1) {
       throw RangeError.value(selectedWorkers, 'workers');
     }
@@ -180,6 +190,3 @@ final class ReadFast implements BytesFile {
     );
   }
 }
-
-
-

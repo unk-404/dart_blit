@@ -131,6 +131,7 @@ final class BlitAllocator implements UnsafeAllocator {
   BlitAllocator();
 
   final List<_Page?> _current = List<_Page?>.filled(_hugeBin, null);
+  final List<Set<_Page>> _available = List.generate(_hugeBin, (_) => <_Page>{});
   final Map<int, _Page> _pageBySlice = {};
   final List<_Page> _pages = [];
   final Set<int> _huge = {};
@@ -172,7 +173,13 @@ final class BlitAllocator implements UnsafeAllocator {
     }
     var page = _current[bin];
     if (page == null) {
-      page = _newPage(bin);
+      final pages = _available[bin];
+      if (pages.isEmpty) {
+        page = _newPage(bin);
+      } else {
+        page = pages.first;
+        pages.remove(page);
+      }
       _current[bin] = page;
     }
     var address = page.freeHead;
@@ -198,7 +205,9 @@ final class BlitAllocator implements UnsafeAllocator {
   @override
   @pragma('vm:prefer-inline')
   void free(int address) {
-    if (address == _activeAddress) {
+    if (address == _activeAddress && address != 0) {
+      final old = _cachedAddress;
+      if (old != 0) _freeSlow(old);
       _cachedAddress = address;
       _cachedCapacity = _activeCapacity;
       _activeAddress = 0;
@@ -217,7 +226,12 @@ final class BlitAllocator implements UnsafeAllocator {
     }
     _writeAddress(page, address, page.freeHead);
     page.freeHead = address;
-    _current[page.bin] = page;
+    if (_current[page.bin] == null) {
+      _available[page.bin].remove(page);
+      _current[page.bin] = page;
+    } else if (!identical(_current[page.bin], page)) {
+      _available[page.bin].add(page);
+    }
   }
 
   void dispose() {
@@ -236,6 +250,7 @@ final class BlitAllocator implements UnsafeAllocator {
     _pageBySlice.clear();
     for (var i = 0; i < _current.length; i++) {
       _current[i] = null;
+      _available[i].clear();
     }
   }
 

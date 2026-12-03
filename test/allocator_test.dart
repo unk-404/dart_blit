@@ -37,6 +37,30 @@ void main() {
     }
   });
 
+  test(
+    'interleaved non-full pages are reused before adding resident pages',
+    () {
+      final allocator = BlitAllocator();
+      try {
+        final addresses = List.generate(40, (_) => allocator.alloc(8192));
+        final pages = allocator.pageCount;
+        for (var i = 0; i < addresses.length; i += 2) {
+          allocator.free(addresses[i]);
+        }
+        final replacements = List.generate(20, (_) => allocator.alloc(8192));
+        expect(allocator.pageCount, pages);
+        expect(
+          {
+            ...replacements,
+            for (var i = 1; i < addresses.length; i += 2) addresses[i],
+          }.length,
+          40,
+        );
+      } finally {
+        allocator.dispose();
+      }
+    },
+  );
   test('BlitAllocator large fallback', () {
     final allocator = BlitAllocator();
     try {

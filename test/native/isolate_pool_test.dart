@@ -1,10 +1,11 @@
-﻿@TestOn('vm')
+@TestOn('vm')
 library;
 
 import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:blit/src/io/native/native.dart';
+import 'package:blit/blit.dart' show ReadIntoRange;
 import 'package:test/test.dart';
 
 void main() {
@@ -19,6 +20,56 @@ void main() {
   tearDown(() async {
     if (await dir.exists()) await dir.delete(recursive: true);
   });
+
+  for (final iocp in [false, if (Platform.isWindows) true]) {
+    test(
+      'mixed-size batch preserves actual EOF counts and view bounds (IOCP $iocp)',
+      () async {
+        await File(path).writeAsBytes(List<int>.generate(37, (i) => i));
+        final pool = await ParallelBytesFile.open(
+          path,
+          readOnly: true,
+          create: false,
+          maxWorkers: 1,
+          useIocp: iocp,
+        );
+        try {
+          final bytes = Uint8List(20)..fillRange(0, 20, 255);
+          final counts = await pool.readBatchInto([
+            ReadIntoRange(34, Uint8List.sublistView(bytes, 1, 8)),
+            ReadIntoRange(3, Uint8List.sublistView(bytes, 9, 11)),
+            ReadIntoRange(99, Uint8List.sublistView(bytes, 13, 17)),
+            ReadIntoRange(0, Uint8List(0)),
+          ]);
+          expect(counts, [3, 2, 0, 0]);
+          expect(bytes, [
+            255,
+            34,
+            35,
+            36,
+            255,
+            255,
+            255,
+            255,
+            255,
+            3,
+            4,
+            255,
+            255,
+            255,
+            255,
+            255,
+            255,
+            255,
+            255,
+            255,
+          ]);
+        } finally {
+          await pool.close();
+        }
+      },
+    );
+  }
 
   test('parallel write/read with auto workers', () async {
     final pool = await ParallelBytesFile.open(path, maxWorkers: 4);
@@ -86,11 +137,7 @@ void main() {
   });
 
   test('maxQueue applies backpressure without deadlock', () async {
-    final pool = await ParallelBytesFile.open(
-      path,
-      maxWorkers: 2,
-      maxQueue: 2,
-    );
+    final pool = await ParallelBytesFile.open(path, maxWorkers: 2, maxQueue: 2);
     try {
       await pool.truncate(0);
       final writes = [
@@ -108,8 +155,7 @@ void main() {
     final pool = await ParallelBytesFile.open(path, maxWorkers: 4);
     await pool.truncate(0);
     final blocks = [
-      for (var i = 0; i < 64; i++)
-        Uint8List(4096)..fillRange(0, 4096, i),
+      for (var i = 0; i < 64; i++) Uint8List(4096)..fillRange(0, 4096, i),
     ];
     final offsets = [for (var i = 0; i < 64; i++) i * 4096];
     expect(await pool.writeMany(offsets, blocks), 64 * 4096);
@@ -129,8 +175,7 @@ void main() {
     await pool.truncate(0);
     final writes = [
       for (var i = 0; i < 32; i++)
-        pool.writeAt(
-            i * 4096, Uint8List(4096)..fillRange(0, 4096, i)),
+        pool.writeAt(i * 4096, Uint8List(4096)..fillRange(0, 4096, i)),
     ];
     // The old implementation paused dispatch and deadlocked here.
     final appended = await pool.append(Uint8List.fromList([1, 2, 3]));
@@ -143,8 +188,7 @@ void main() {
   test('close drains queued jobs instead of hanging', () async {
     final pool = await ParallelBytesFile.open(path, maxWorkers: 4);
     final writes = [
-      for (var i = 0; i < 32; i++)
-        pool.writeAt(i * 4096, Uint8List(4096)),
+      for (var i = 0; i < 32; i++) pool.writeAt(i * 4096, Uint8List(4096)),
     ];
     await pool.close().timeout(const Duration(seconds: 10));
     // Every submitted write either completed or failed deterministically.
@@ -187,4 +231,3 @@ void main() {
     expect(File(path).existsSync(), isFalse);
   });
 }
-

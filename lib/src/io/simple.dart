@@ -89,17 +89,33 @@ final class BlitFile implements BlitBatchSource {
   }
 
   @override
-  Future<List<int>> readIntoRanges(List<ReadIntoRange> ranges) =>
-      _file.readMany([
-        for (final r in ranges) ReadRequest(r.offset, ReadBuf(r.destination)),
-      ]);
+  Future<List<int>> readIntoRanges(List<ReadIntoRange> ranges) async {
+    final byBuffer = <ByteBuffer, List<Uint8List>>{};
+    for (final range in ranges) {
+      final dst = range.destination;
+      if (dst.isNotEmpty) (byBuffer[dst.buffer] ??= []).add(dst);
+    }
+    for (final views in byBuffer.values) {
+      if (views.length < 2) continue;
+      views.sort((a, b) => a.offsetInBytes.compareTo(b.offsetInBytes));
+      for (var i = 1; i < views.length; i++) {
+        if (views[i].offsetInBytes <
+            views[i - 1].offsetInBytes + views[i - 1].length) {
+          throw ArgumentError('Overlapping batch read destinations');
+        }
+      }
+    }
+    return _file.readMany([
+      for (final r in ranges) ReadRequest(r.offset, ReadBuf(r.destination)),
+    ]);
+  }
 
   @override
   Future<List<Bytes>> readRanges(List<ReadRange> ranges) async {
     final buffers = [for (final r in ranges) Uint8List(r.length)];
-    final counts = await readIntoRanges([
+    final counts = await _file.readMany([
       for (var i = 0; i < ranges.length; i++)
-        ReadIntoRange(ranges[i].offset, buffers[i]),
+        ReadRequest(ranges[i].offset, ReadBuf(buffers[i])),
     ]);
     return [
       for (var i = 0; i < buffers.length; i++)
@@ -122,8 +138,9 @@ final class BlitFile implements BlitBatchSource {
     var done = 0;
     while (done < bytes.length) {
       final n = await _file.writeAt(offset + done, IoSlice(bytes, start: done));
-      if (n <= 0 || n > bytes.length - done)
+      if (n <= 0 || n > bytes.length - done) {
         throw BlitIOException('Invalid write count $n', path: path);
+      }
       done += n;
     }
   }
@@ -171,8 +188,9 @@ final class BlitCursor {
         _position,
         Uint8List.sublistView(source, done),
       );
-      if (n <= 0 || n > source.length - done)
+      if (n <= 0 || n > source.length - done) {
         throw BlitIOException('Invalid write count $n', path: _file.path);
+      }
       done += n;
       _position += n;
     }
@@ -181,8 +199,9 @@ final class BlitCursor {
   Future<Bytes> readToEnd({int? maxSize}) => _ordered(() async {
     final size = await _file.length;
     final remaining = _position < size ? size - _position : 0;
-    if (maxSize != null && remaining > maxSize)
+    if (maxSize != null && remaining > maxSize) {
       throw RangeError.range(remaining, 0, maxSize);
+    }
     final bytes = await _file.readExactlyAt(_position, remaining);
     _position += remaining;
     return bytes;

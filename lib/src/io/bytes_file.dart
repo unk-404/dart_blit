@@ -1,7 +1,9 @@
-﻿/// Async random-access file abstraction shared by native and web backends.
+/// Async random-access file abstraction shared by native and web backends.
 library;
 
 import 'dart:typed_data';
+
+import 'source.dart';
 
 /// A random-access byte file.
 ///
@@ -55,3 +57,7 @@ abstract interface class SyncBytesFile implements BytesFile {
   void closeSync();
 }
 
+/// Optional backend capability for submitting disjoint positional reads together.
+abstract interface class RangeReadBackend implements BytesFile {
+  Future<List<int>> readBatchInto(List<ReadIntoRange> ranges);
+}

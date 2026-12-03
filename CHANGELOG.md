@@ -1,4 +1,10 @@
-﻿# Changelog
+# Changelog
+
+## 3.0.0-dev.1
+
+- Add typed file modes, positional range I/O, independent cursors and byte-codec contracts.
+- Bound concurrent I/O, submit unequal ranges to native queues and preserve per-range short reads.
+- Protect immutable buffer snapshots, reuse non-full allocator pages and fix large IndexedDB reads.
 
 ## 0.2.2
 

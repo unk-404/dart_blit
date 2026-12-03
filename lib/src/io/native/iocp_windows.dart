@@ -688,6 +688,45 @@ final class IocpFile {
     }
   }
 
+  /// Returns actual completions, including short reads or EOF, for unequal ranges.
+  (Uint8List, List<int>) readRangesSync(List<List<int>> ranges) {
+    _checkOpen();
+    var total = 0;
+    for (final range in ranges) {
+      if (range[0] < 0 || range[1] < 0 || range[1] > (1 << 30)) {
+        throw RangeError('Invalid IOCP read range');
+      }
+      total += range[1];
+    }
+    final counts = List<int>.filled(ranges.length, 0);
+    if (total == 0) return (Uint8List(0), counts);
+    final fileLength = _querySize();
+    final buffer = calloc<Uint8>(total);
+    try {
+      final requests = <_BatchRequest>[];
+      final indices = <int>[];
+      var position = 0;
+      for (var i = 0; i < ranges.length; i++) {
+        final r = ranges[i];
+        final start = position;
+        position += r[1];
+        final length = (fileLength - r[0]).clamp(0, r[1]);
+        if (length == 0) continue;
+        indices.add(i);
+        requests.add(
+          _BatchRequest(requests.length, r[0], buffer + start, length, false),
+        );
+      }
+      _runBatch(requests);
+      for (var i = 0; i < requests.length; i++) {
+        counts[indices[i]] = requests[i].completedBytes;
+      }
+      return (Uint8List.fromList(buffer.asTypedList(total)), counts);
+    } finally {
+      calloc.free(buffer);
+    }
+  }
+
   /// Writes every block in [blocks] at the matching offset in [offsets].
   ///
   /// All blocks are copied into one contiguous buffer (a single copy) before

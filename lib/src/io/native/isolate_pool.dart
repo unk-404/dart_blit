@@ -26,11 +26,12 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import '../bytes_file.dart';
+import '../source.dart';
 import 'iocp_windows.dart';
 import 'mmap.dart';
 
 /// A [BytesFile] that dispatches operations across a pool of worker isolates.
-final class ParallelBytesFile implements BytesFile {
+final class ParallelBytesFile implements RangeReadBackend {
   final String path;
   final bool readOnly;
   final int maxWorkers;
@@ -354,6 +355,28 @@ final class ParallelBytesFile implements BytesFile {
     }
     if (payload is Uint8List) return payload;
     throw StateError('Unexpected read payload: ${payload.runtimeType}');
+  }
+
+  @override
+  Future<List<int>> readBatchInto(List<ReadIntoRange> ranges) async {
+    _checkOpen();
+    if (ranges.isEmpty) return [];
+    final response = await _submit('readCountedRanges', {
+      'ranges': [
+        for (final r in ranges) [r.offset, r.destination.length],
+      ],
+    }) as List;
+    final data = Uint8List.view(
+      (response[0] as TransferableTypedData).materialize(),
+    );
+    final counts = (response[1] as List).cast<int>();
+    var position = 0;
+    for (var i = 0; i < ranges.length; i++) {
+      final destination = ranges[i].destination;
+      destination.setRange(0, counts[i], data, position);
+      position += destination.length;
+    }
+    return counts;
   }
 
   /// Maximum number of ranges sent to one worker in one message.
@@ -738,6 +761,34 @@ void _workerMain(List<Object> args) {
           reply.send([
             id,
             TransferableTypedData.fromList([out]),
+          ]);
+        case 'readCountedRanges':
+          final ranges = [
+            for (final r in message['ranges'] as List) (r as List).cast<int>(),
+          ];
+          late final Uint8List output;
+          late final List<int> counts;
+          if (iocp != null) {
+            (output, counts) = iocp.readRangesSync(ranges);
+          } else {
+            output = Uint8List(ranges.fold<int>(0, (total, r) => total + r[1]));
+            counts = <int>[];
+            var position = 0;
+            for (final r in ranges) {
+              counts.add(
+                r[1] == 0
+                    ? 0
+                    : readInto(r[0], output, position, position + r[1]),
+              );
+              position += r[1];
+            }
+          }
+          reply.send([
+            id,
+            [
+              TransferableTypedData.fromList([output]),
+              counts,
+            ],
           ]);
         case 'readRanges':
           final rawRanges = (message['ranges'] as List).cast<List>();
