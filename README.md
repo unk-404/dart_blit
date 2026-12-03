@@ -45,7 +45,7 @@ No C compiler, native build hooks, or native assets.
   `readExact`, `readToEnd`, `copy`, and typed-data adapters.
 - **Native zero-copy** - `NativeBuffer` and pointer read/write on the native
   mmap backend.
-- **Simple API** - `blit.read` / `blit.write` / `blit.open` for default use.
+- **File API** - positional reads and writes with `BlitFile` and independent `BlitCursor` instances.
 
 Runtime dependencies are `package:ffi` and the pure-Dart `package:io_uring`
 (used only by the Linux ring backend).
@@ -58,36 +58,25 @@ dart pub add blit
 
 Requires Dart `^3.13.5`.
 
-## Simple API
+## File API
 
 ```dart
 import 'package:blit/blit.dart';
 
-await blit.write('data.bin', bytes);
-final data = await blit.read('data.bin');
-await blit.append('data.bin', tail);
-await blit.copy('data.bin', 'backup.bin');
-
-final file = await blit.open('data.bin');
-final head = await file.readAt(0, 4096);
-await file.writeAllAt(0, head.asUint8List());
-await file.close();
+final file = await BlitFile.open('data.bin', mode: BlitOpenMode.openOrCreate);
+try {
+  await file.writeAllAt(0, bytes);
+  final data = await file.readExactlyAt(0, bytes.length);
+  print(data.length);
+} finally {
+  await file.close();
+}
 ```
 
-`blit.open` defaults to read-write and creates a missing file. Use
-`FileOptions` for explicit mode:
-
-```dart
-final file = await blit.open(
-  'data.bin',
-  options: const FileOptions(
-    mode: FileMode.read,
-    create: false,
-    durability: Durability.full,
-    profile: PerformanceProfile.throughput,
-  ),
-);
-```
+The default mode is `BlitOpenMode.readExisting`. Use `advanced.dart` for
+`AsyncFile`, buffered I/O and backend-specific open options. Existing
+`blit.open/read/write/copy` callers can import `package:blit/compat.dart`
+to retain their v0.2 open and cursor semantics.
 
 ## Core bytes
 

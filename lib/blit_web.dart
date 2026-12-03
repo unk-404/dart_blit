@@ -1,13 +1,14 @@
-﻿/// Web-specific entry point: OPFS, IndexedDB, and Blob.
+/// Web-specific entry point: OPFS, IndexedDB, and Blob.
 library;
 
 import 'dart:js_interop';
 
 import 'blit.dart';
+import 'src/io/options.dart';
 import 'src/io/web/web.dart' as web;
 import 'src/io/async_file.dart';
 
-export 'blit.dart';
+export 'compat.dart';
 export 'src/io/web/web.dart';
 
 /// Opens an IndexedDB-backed file through the simple facade.
@@ -50,5 +51,3 @@ Future<BlitFile> openBlob(JSObject blob, {int cacheLimit = 8 << 20}) async {
     ),
   );
 }
-
-

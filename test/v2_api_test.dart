@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:blit/blit.dart';
+import 'package:blit/compat.dart' show blit;
 import 'package:blit/blit_io.dart';
 import 'package:blit/blit_native.dart';
 import 'package:test/test.dart';

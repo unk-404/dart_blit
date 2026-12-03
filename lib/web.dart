@@ -1,4 +1,11 @@
-/// Browser file factories for Blob, OPFS and IndexedDB.
+/// Browser files backed by Blob, OPFS and IndexedDB.
 library;
 
-export 'blit_web.dart';
+export 'blit.dart';
+export 'blit_web.dart'
+    show
+        openBlob,
+        openIndexedDb,
+        kIdbDatabaseName,
+        kIdbStoreName,
+        kIdbDefaultChunkSize;

@@ -22,7 +22,7 @@ Future<void> main() async {
   // Native random-access file in the OS temp directory.
   final dir = await Directory.systemTemp.createTemp('blit_example_');
   final path = '${dir.path}${Platform.pathSeparator}demo.bin';
-  final file = await blit.open(path);
+  final file = await BlitFile.open(path, mode: BlitOpenMode.openOrCreate);
   await file.writeAt(0, Uint8List.fromList([1, 2, 3, 4]));
   await file.append(Uint8List.fromList([5, 6]));
   final out = await file.readAt(0, 6);

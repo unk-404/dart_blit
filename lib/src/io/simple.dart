@@ -17,6 +17,7 @@ final class BlitFile implements BlitBatchSource {
     String path, {
     BlitOpenMode mode = BlitOpenMode.readExisting,
     PerformanceProfile profile = PerformanceProfile.auto,
+    Durability durability = Durability.none,
   }) async {
     final options = switch (mode) {
       BlitOpenMode.readExisting => const FileOptions(
@@ -38,7 +39,10 @@ final class BlitFile implements BlitBatchSource {
       ),
     };
     return BlitFile._(
-      await AsyncFile.open(path, options: options.copyWith(profile: profile)),
+      await AsyncFile.open(
+        path,
+        options: options.copyWith(profile: profile, durability: durability),
+      ),
     );
   }
 
